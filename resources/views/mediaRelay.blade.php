@@ -154,6 +154,21 @@
                         <span class="text-muted small">{{ __('relayRequeueSelectedHint') }}</span>
                     </form>
 
+                    {{-- Paged list: this button cannot use the checkboxes above, so
+                         it queues every row the whole list accepts, on every page. --}}
+                    <form method="POST" action="{{ route('requeueAllRelaySources') }}" class="mb-3"
+                          onsubmit="return confirm('همهٔ موارد قابل برگشت به صف در همهٔ صفحه‌ها دوباره صف شوند؟');">
+                        @csrf
+                        <button type="submit" class="btn btn-sm btn-danger text-light"
+                                @if($requeueableCount === 0) disabled @endif>
+                            برگرداندن همهٔ قابل صف‌شدن‌ها به صف
+                            <span class="badge bg-light text-dark">{{ $requeueableCount }}</span>
+                        </button>
+                        <span class="text-muted small">
+                            شامل همهٔ صفحه‌ها؛ موارد قرنطینه‌شده، بلاک‌شده و در انتظار تلاش زمان‌بندی‌شده صف نمی‌شوند.
+                        </span>
+                    </form>
+
                     @if($failedSources->count())
                         @include('partials.probeAllSourcesForm', ['failedSources' => $failedSources])
 
@@ -247,8 +262,14 @@
                                 </tbody>
                             </table>
                         </div>
-                        @if($failedSourcesCount > $failedSources->count())
-                            <p class="text-muted small mt-2 mb-0">نمایش {{ $failedSources->count() }} مورد از {{ $failedSourcesCount }} مورد؛ قدیمی‌ترها در دیتابیس باقی هستند.</p>
+                        @if($failedSources->lastPage() > 1)
+                            <div class="d-flex flex-wrap align-items-center justify-content-between mt-3">
+                                <span class="text-muted small">
+                                    صفحهٔ {{ $failedSources->currentPage() }} از {{ $failedSources->lastPage() }}
+                                    — {{ $failedSourcesCount }} مورد
+                                </span>
+                                {{ $failedSources->withQueryString()->onEachSide(1)->links('pagination::bootstrap-5') }}
+                            </div>
                         @endif
                     @else
                         <p class="text-muted mb-0">در حال حاضر لینک ناموفق یا در انتظار تلاش مجدد وجود ندارد.</p>

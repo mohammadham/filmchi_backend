@@ -19,6 +19,7 @@ use App\Services\Relay\SourceRequeuer;
 use App\Services\Relay\Thumbnail;
 use App\Services\Relay\UploadMetrics;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
@@ -34,6 +35,19 @@ class MediaRelayController extends Controller
 {
     /** The "type:id" rows the failed-source table posts for bulk actions. */
     protected const SOURCE_PAIR_REGEX = '/^(episode|content):[0-9]+$/';
+
+    /** Rows of the failed-source table shown on one page. */
+    protected const FAILED_SOURCES_PER_PAGE = 25;
+
+    /** Rows one "requeue all" pass touches at a time. */
+    protected const BULK_REQUEUE_BATCH = 200;
+
+    /**
+     * Seconds one "requeue all" request may spend before it asks to be run
+     * again. A list of thousands of rows cannot be queued inside one HTTP
+     * request without outliving the panel's own execution limit.
+     */
+    protected const BULK_REQUEUE_SECONDS = 25;
 
     /** @var RelayManager */
     protected $relay;
@@ -105,6 +119,95 @@ class MediaRelayController extends Controller
     }
 
     /**
+     * Put every row the failed-source list can requeue back on the queue.
+     *
+     * The table is paged, so "all" cannot mean the visible checkboxes: the rows
+     * are selected here with the filters the table uses. A row whose retry is
+     * still scheduled is left alone, because a second job on it would write the
+     * same .part file from two workers, and SourceRequeuer still refuses
+     * quarantined, blocked and non-HTTP rows one by one.
+     *
+     * Queued rows leave the filter, so each pass walks the list without an
+     * offset that shifting rows would break; a pass that queues nothing means
+     * the rest is refused and the loop ends instead of spinning.
+     */
+    public function requeueAllSources()
+    {
+        $deadline = microtime(true) + self::BULK_REQUEUE_SECONDS;
+        $done = 0;
+        $skipped = [];
+        $timedOut = false;
+
+        while (true) {
+            $index = $this->failedSourceIndex(true);
+
+            if ($index === null) {
+                break;
+            }
+
+            $batch = DB::query()
+                ->fromSub($index, 'failed_sources')
+                ->orderBy('updated_at')
+                ->orderBy('id')
+                ->limit(self::BULK_REQUEUE_BATCH)
+                ->get();
+
+            if ($batch->isEmpty()) {
+                break;
+            }
+
+            $queued = 0;
+
+            foreach ($batch as $row) {
+                $sourceType = (string) $row->source_type;
+                $pair = $sourceType . ':' . $row->id;
+
+                $result = app(SourceRequeuer::class)->requeue($sourceType, (int) $row->id, true);
+
+                if ($result['ok']) {
+                    $done++;
+                    $queued++;
+                } else {
+                    $skipped[$pair] = $result['message'];
+                }
+            }
+
+            if ($queued === 0) {
+                break;
+            }
+
+            if (microtime(true) >= $deadline) {
+                $timedOut = true;
+                break;
+            }
+        }
+
+        if ($done === 0) {
+            return back()->with(
+                'error',
+                'هیچ منبعی دوباره صف نشد. ' . implode(' | ', array_slice(array_values($skipped), 0, 5))
+            );
+        }
+
+        $message = $done . ' منبع دوباره به صف دانلود/آپلود اضافه شد.';
+
+        if ($skipped !== []) {
+            $message .= ' ' . count($skipped) . ' مورد رد شد: '
+                . implode(' | ', array_slice(array_values($skipped), 0, 5));
+        }
+
+        $left = $this->requeueableCount();
+
+        if ($left > 0) {
+            $message .= ' ' . $left . ' مورد در لیست ماند'
+                . ($timedOut ? ' (سقف زمان رسید)' : ' (رد شد)')
+                . '؛ دوباره بزنید تا بقیه هم صف شوند.';
+        }
+
+        return back()->with('success', $message);
+    }
+
+    /**
      * Probe the link of one row, whatever its current status.
      *
      * Probing is what revives a quarantined (dead) row: the probe writes the
@@ -169,18 +272,21 @@ class MediaRelayController extends Controller
         return $pairs;
     }
 
-    public function mediaRelay()
+    public function mediaRelay(Request $request)
     {
-        [$failedSources, $failedSourcesCount] = $this->failedSources();
+        $failedSources = $this->failedSources((int) $request->query('page', 1));
 
         // Only the newest few attempts of the listed rows are read (3 × rows).
         $attemptHistory = IngestAttempt::latestPerSource(
-            $failedSources->map(fn ($source) => $source->source_type . ':' . $source->id)->all()
+            $failedSources->getCollection()
+                ->map(fn ($source) => $source->source_type . ':' . $source->id)
+                ->all()
         );
 
         return view('mediaRelay', [
             'failedSources' => $failedSources,
-            'failedSourcesCount' => $failedSourcesCount,
+            'failedSourcesCount' => $failedSources->total(),
+            'requeueableCount' => $this->requeueableCount(),
             'botSubmissions' => $this->botSubmissions(),
             'attemptHistory' => $attemptHistory,
             'downloadRetryMax' => max(1, min(10, (int) config('media_relay.ingest.retry_max_attempts', 3))),
@@ -268,56 +374,145 @@ class MediaRelayController extends Controller
     }
 
     /**
-     * Download/upload failures and rows waiting for their next retry.
+     * One page of download/upload failures and rows waiting for their next retry.
      *
-     * Both source tables are included: movie content and episode sources use
-     * the same ingest pipeline. A failed upload is also a retryable row here,
-     * because UploadIngestJob keeps the .part file until its attempts run out.
-     *
-     * @return array{0:\Illuminate\Support\Collection,1:int}
+     * Both source tables are paged together: the union is ordered by
+     * updated_at and cut at the requested page, so page 2 is the 26th row of
+     * the whole list instead of the 26th row of one table. A page that no
+     * longer exists (a requeue moved rows out of the list) falls back to the
+     * last one instead of rendering an empty table.
      */
-    protected function failedSources(): array
+    protected function failedSources(int $page): LengthAwarePaginator
     {
-        $rows = collect();
-        $total = 0;
+        $total = $this->failedSourcesCount();
+        $lastPage = max(1, (int) ceil($total / self::FAILED_SOURCES_PER_PAGE));
+        $page = min(max(1, $page), $lastPage);
+
+        $index = $this->failedSourceIndex();
+
+        $window = $index === null ? collect() : DB::query()
+            ->fromSub($index, 'failed_sources')
+            ->orderByDesc('updated_at')
+            ->orderByDesc('id')
+            ->forPage($page, self::FAILED_SOURCES_PER_PAGE)
+            ->get();
+
+        $models = $this->failedSourceModels($window);
 
         $quarantine = app(SourceQuarantine::class);
 
-        foreach (['episode' => EpisodeSource::class, 'content' => ContentSource::class] as $type => $class) {
-            $table = $type === 'content' ? 'content_sources' : 'episode_sources';
+        $rows = $window->map(function ($row) use ($models, $quarantine) {
+            $source = $models[(string) $row->source_type][(int) $row->id] ?? null;
 
+            if ($source === null) {
+                // Deleted between the two queries; no page will show it again.
+                return null;
+            }
+
+            $source->source_type = (string) $row->source_type;
+            $source->quarantine_reason = $quarantine->reasonFor($source);
+
+            return $source;
+        })->filter()->values();
+
+        return new LengthAwarePaginator($rows, $total, self::FAILED_SOURCES_PER_PAGE, $page, [
+            'path' => LengthAwarePaginator::resolveCurrentPath(),
+        ]);
+    }
+
+    /**
+     * A UNION ALL of both source tables with the three columns the list pages by.
+     *
+     * $requeueableOnly keeps the rows the panel's one-click requeue accepts: a
+     * failed row, or a retrying row whose scheduled retry has already come and
+     * gone (the job meant to run it is gone too).
+     *
+     * @return \Illuminate\Database\Query\Builder|null
+     */
+    protected function failedSourceIndex(bool $requeueableOnly = false)
+    {
+        $queries = [];
+
+        foreach (['episode' => 'episode_sources', 'content' => 'content_sources'] as $type => $table) {
             if (!Schema::hasTable($table)) {
                 continue;
             }
 
-            $query = $class::query()
+            $query = DB::table($table)
+                ->select('id', DB::raw("'" . $type . "' as source_type"), 'updated_at')
                 ->whereIn('ingest_status', ['failed', 'retrying'])
                 ->where('source', 'like', 'http%');
 
-            if ($type === 'episode' && Schema::hasColumn('episode_sources', 'is_blocked')) {
+            if ($type === 'episode' && Schema::hasColumn($table, 'is_blocked')) {
                 $query->where('is_blocked', false);
             }
 
-            $total += (clone $query)->count();
-
-            $part = (clone $query)
-                ->orderByDesc('updated_at')
-                ->limit(25)
-                ->get();
-
-            foreach ($part as $row) {
-                $row->source_type = $type;
-                $row->quarantine_reason = $quarantine->reasonFor($row);
+            if ($requeueableOnly) {
+                $query->where(function ($where) {
+                    $where->where('ingest_status', 'failed')
+                        ->orWhere(function ($retrying) {
+                            $retrying->where('ingest_status', 'retrying')
+                                ->where(function ($due) {
+                                    $due->whereNull('ingest_next_retry_at')
+                                        ->orWhere('ingest_next_retry_at', '<=', now());
+                                });
+                        });
+                });
             }
 
-            $rows = $rows->merge($part);
+            $queries[] = $query;
+        }
+
+        if ($queries === []) {
+            return null;
+        }
+
+        $index = array_shift($queries);
+
+        foreach ($queries as $query) {
+            $index->unionAll($query);
+        }
+
+        return $index;
+    }
+
+    /** Total rows the list is paging through. */
+    protected function failedSourcesCount(): int
+    {
+        $index = $this->failedSourceIndex();
+
+        return $index === null ? 0 : (int) DB::query()->fromSub($index, 'failed_sources')->count();
+    }
+
+    /** Rows the one-click requeue will accept, counted before anything is queued. */
+    protected function requeueableCount(): int
+    {
+        $index = $this->failedSourceIndex(true);
+
+        return $index === null ? 0 : (int) DB::query()->fromSub($index, 'failed_sources')->count();
+    }
+
+    /**
+     * Load the models behind one page's "type:id" rows.
+     *
+     * @param  \Illuminate\Support\Collection<int,object>  $window
+     * @return array{episode:\Illuminate\Support\Collection,content:\Illuminate\Support\Collection}
+     */
+    protected function failedSourceModels($window): array
+    {
+        $ids = ['episode' => [], 'content' => []];
+
+        foreach ($window as $row) {
+            $ids[(string) $row->source_type][] = (int) $row->id;
         }
 
         return [
-            $rows->sortByDesc(fn ($row) => optional($row->updated_at)->getTimestamp() ?? 0)
-                ->take(25)
-                ->values(),
-            $total,
+            'episode' => $ids['episode'] === []
+                ? collect()
+                : EpisodeSource::whereIn('id', $ids['episode'])->get()->keyBy('id'),
+            'content' => $ids['content'] === []
+                ? collect()
+                : ContentSource::whereIn('id', $ids['content'])->get()->keyBy('id'),
         ];
     }
 

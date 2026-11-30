@@ -228,6 +228,7 @@ Route::post('addToTopContent', [ContentController::class, 'addToTopContent'])->m
 Route::get('mediaRelay', [MediaRelayController::class, 'mediaRelay'])->middleware(['checkLogin'])->name('mediaRelay');
 Route::post('requeueRelaySource', [MediaRelayController::class, 'requeueSource'])->middleware(['checkLogin'])->name('requeueRelaySource');
 Route::post('requeueRelaySources', [MediaRelayController::class, 'requeueSources'])->middleware(['checkLogin'])->name('requeueRelaySources');
+Route::post('requeueAllRelaySources', [MediaRelayController::class, 'requeueAllSources'])->middleware(['checkLogin'])->name('requeueAllRelaySources');
 Route::post('probeRelaySource', [MediaRelayController::class, 'probeSource'])->middleware(['checkLogin'])->name('probeRelaySource');
 Route::post('probeRelaySources', [MediaRelayController::class, 'probeSources'])->middleware(['checkLogin'])->name('probeRelaySources');
 Route::post('relayFileList', [MediaRelayController::class, 'relayFileList'])->middleware(['checkLogin'])->name('relayFileList');
