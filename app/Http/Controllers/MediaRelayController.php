@@ -272,8 +272,12 @@ class MediaRelayController extends Controller
         return $pairs;
     }
 
-    public function mediaRelay(Request $request)
+    public function mediaRelay(?Request $request = null)
     {
+        // Also reachable without a request object (tests render the page
+        // directly); the current one is then the only sensible source of "page".
+        $request = $request ?? request();
+
         $failedSources = $this->failedSources((int) $request->query('page', 1));
 
         // Only the newest few attempts of the listed rows are read (3 × rows).
@@ -382,7 +386,7 @@ class MediaRelayController extends Controller
      * longer exists (a requeue moved rows out of the list) falls back to the
      * last one instead of rendering an empty table.
      */
-    protected function failedSources(int $page): LengthAwarePaginator
+    protected function failedSources(int $page = 1): LengthAwarePaginator
     {
         $total = $this->failedSourcesCount();
         $lastPage = max(1, (int) ceil($total / self::FAILED_SOURCES_PER_PAGE));

@@ -96,7 +96,7 @@ class SourceQuarantineTest extends TestCase
         $method = new \ReflectionMethod($controller, 'failedSources');
         $method->setAccessible(true);
 
-        [$rows] = $method->invoke($controller);
+        $rows = $method->invoke($controller)->getCollection();
         $row = $rows->firstWhere('id', $source->id);
 
         $this->assertNotNull($row, 'the failed row is listed');
