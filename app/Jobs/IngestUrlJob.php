@@ -54,26 +54,17 @@ class IngestUrlJob implements ShouldQueue, ShouldBeUniqueUntilProcessing
     public $backoff = [300];
 
     /**
-     * One queued copy per source.
-     *
-     * A row that already waits in the queue must not be queued a second
-     * time: two workers would write the same .part file and spend this file's
-     * connection budget twice. The lock is held from dispatch until the job
-     * starts, and is released then on purpose: a job blocked by the disk
-     * budget queues its own delayed copy from inside handle(), and holding the
-     * lock through processing would swallow that copy. The ceiling only frees
-     * a lock whose job disappeared without ever being processed.
+     * One queued copy per source: two workers on the same .part file would
+     * spend this file's connection budget twice. The lock ends when the job
+     * starts, because a job blocked by the disk budget queues its own delayed
+     * copy from inside handle(); the ceiling only frees a lock whose job
+     * disappeared without ever being processed.
      */
     public $uniqueFor = 86400;
 
     public function uniqueId(): string
     {
-        return self::uniqueIdFor($this->sourceType, $this->sourceId);
-    }
-
-    public static function uniqueIdFor(string $sourceType, int $sourceId): string
-    {
-        return 'relay-ingest:' . $sourceType . ':' . $sourceId;
+        return 'relay-ingest:' . $this->sourceType . ':' . $this->sourceId;
     }
 
     /** @var array<int,int> Workers that served this attempt, for zero-byte evidence. */

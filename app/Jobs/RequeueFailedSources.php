@@ -22,7 +22,7 @@ use Illuminate\Support\Facades\Schema;
  *
  * Both tables are followed by id with chunkById, which stays correct while
  * requeued rows leave the filter mid-walk. SourceRequeuer still refuses
- * quarantined, blocked, non-HTTP and already-queued rows one by one.
+ * quarantined, blocked, non-HTTP and still-active rows one by one.
  */
 class RequeueFailedSources implements ShouldQueue, ShouldBeUnique
 {

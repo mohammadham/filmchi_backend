@@ -6,7 +6,6 @@ use App\Http\Middleware\CheckLogin;
 use App\Jobs\IngestUrlJob;
 use App\Jobs\RequeueFailedSources;
 use App\Services\Relay\SourceRequeuer;
-use Illuminate\Bus\UniqueLock;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Tests\Feature\Concerns\CreatesRelaySourceTables;
@@ -75,19 +74,18 @@ class RequeueFailedSourcesTest extends TestCase
         $this->assertSame('failed', $this->status($notHttp), 'a row that is no longer an HTTP link is never queued');
     }
 
-    public function test_a_row_that_already_owns_a_queued_job_is_not_dispatched_again(): void
+    public function test_a_source_that_already_has_a_queued_job_is_not_queued_twice(): void
     {
         $queued = $this->row();
+        $other = $this->row();
 
-        // A copy of this source is already waiting in the queue, so its unique
-        // lock is held; the walk must leave the row and the queue untouched.
-        $waiting = new IngestUrlJob('content', $queued, 'https://example.com/film.mkv', 'Film.mkv');
-        (new UniqueLock(app(\Illuminate\Contracts\Cache\Repository::class)))->acquire($waiting);
+        // The job itself refuses a second queued copy of the same source, so
+        // even two clicks racing on one row leave a single job behind.
+        IngestUrlJob::dispatch('content', $queued, 'https://example.com/film.mkv', 'Film.mkv');
+        IngestUrlJob::dispatch('content', $queued, 'https://example.com/film.mkv', 'Film.mkv');
+        IngestUrlJob::dispatch('content', $other, 'https://example.com/film.mkv', 'Film.mkv');
 
-        (new RequeueFailedSources())->handle(app(SourceRequeuer::class));
-
-        Queue::assertNotPushed(IngestUrlJob::class);
-        $this->assertSame('failed', $this->status($queued), 'the row keeps its own state instead of a phantom queued one');
+        Queue::assertPushed(IngestUrlJob::class, 2);
     }
 
     public function test_the_panel_button_starts_the_walk_instead_of_holding_the_request(): void

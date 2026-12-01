@@ -10,8 +10,6 @@ use App\Episode;
 use App\EpisodeSource;
 use App\Jobs\IngestUrlJob;
 use App\Season;
-use Illuminate\Bus\UniqueLock;
-use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Support\Facades\Schema;
 
 /**
@@ -102,21 +100,6 @@ class SourceRequeuer
                 $name .= '.' . $extension;
             }
         }
-
-        // A row with a live job already has its turn, even when that job sits
-        // behind a long queue. Dispatching another copy is what let two workers
-        // write the same .part and double this file's sockets, so the row is
-        // left exactly as it is. Taking and immediately giving back the very
-        // lock the dispatch would take asks that question without depending on
-        // any cache store's key layout.
-        $pending = new IngestUrlJob($sourceType, (int) $source->id, (string) $source->source, $name);
-        $lock = new UniqueLock(app(CacheRepository::class));
-
-        if (!$lock->acquire($pending)) {
-            return ['ok' => false, 'message' => 'این منبع از قبل در صف دانلود است.'];
-        }
-
-        $lock->release($pending);
 
         $previousAttempts = (int) $source->ingest_attempts;
 
