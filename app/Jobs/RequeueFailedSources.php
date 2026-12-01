@@ -22,7 +22,7 @@ use Illuminate\Support\Facades\Schema;
  *
  * Both tables are followed by id with chunkById, which stays correct while
  * requeued rows leave the filter mid-walk. SourceRequeuer still refuses
- * quarantined, blocked and non-HTTP rows one by one.
+ * quarantined, blocked, non-HTTP and already-queued rows one by one.
  */
 class RequeueFailedSources implements ShouldQueue, ShouldBeUnique
 {
@@ -52,16 +52,10 @@ class RequeueFailedSources implements ShouldQueue, ShouldBeUnique
             $query = $model::query()
                 ->select('id')
                 ->where('source', 'like', 'http%')
-                ->where(function ($due) {
-                    $due->where('ingest_status', 'failed')
-                        ->orWhere(function ($retrying) {
-                            $retrying->where('ingest_status', 'retrying')
-                                ->where(function ($when) {
-                                    $when->whereNull('ingest_next_retry_at')
-                                        ->orWhere('ingest_next_retry_at', '<=', now());
-                                });
-                        });
-                });
+                // Only rows the queue has given up on. A retrying row still
+                // owns a queued job (its delayed retry), so dispatching it
+                // again is the duplicate this walk must not create.
+                ->where('ingest_status', 'failed');
 
             if ($type === 'episode' && Schema::hasColumn('episode_sources', 'is_blocked')) {
                 $query->where('is_blocked', false);

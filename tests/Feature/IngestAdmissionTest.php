@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\EpisodeSource;
 use App\Jobs\IngestUrlJob;
 use App\Services\Relay\DiskBudget;
+use Illuminate\Bus\UniqueLock;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Tests\Feature\Concerns\CreatesRelaySourceTables;
@@ -191,8 +192,14 @@ class IngestAdmissionTest extends TestCase
 
         AdmissionProbeJob::$probe = ['size' => 8 * 1048576, 'ranges' => false, 'status' => 200];
 
-        $this->jobFor($source)->handle();
+        $firstJob = $this->jobFor($source);
+        $firstJob->handle();
         $first = $this->lastDelaySeconds();
+
+        // The copy queued above is next in the download queue; picking it up
+        // releases its unique lock as processing starts, which is what lets a
+        // second block queue its own longer-delayed copy.
+        (new UniqueLock(app(\Illuminate\Contracts\Cache\Repository::class)))->release($firstJob);
 
         $this->jobFor($source)->handle();
         $second = $this->lastDelaySeconds();

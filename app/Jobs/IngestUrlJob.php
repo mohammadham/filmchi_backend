@@ -21,6 +21,7 @@ use App\Services\Relay\SpeedDropDetector;
 use App\Services\Relay\UploadMetrics;
 use App\Services\Relay\WorkerRegistry;
 use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
@@ -40,7 +41,7 @@ use Throwable;
  * list goes empty simply because both ingest workers reached the upload
  * phase. The upload job owns the .part file from the hand-off onward.
  */
-class IngestUrlJob implements ShouldQueue
+class IngestUrlJob implements ShouldQueue, ShouldBeUniqueUntilProcessing
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
@@ -51,6 +52,29 @@ class IngestUrlJob implements ShouldQueue
 
     /** @var array<int, int> */
     public $backoff = [300];
+
+    /**
+     * One queued copy per source.
+     *
+     * A row that already waits in the queue must not be queued a second
+     * time: two workers would write the same .part file and spend this file's
+     * connection budget twice. The lock is held from dispatch until the job
+     * starts, and is released then on purpose: a job blocked by the disk
+     * budget queues its own delayed copy from inside handle(), and holding the
+     * lock through processing would swallow that copy. The ceiling only frees
+     * a lock whose job disappeared without ever being processed.
+     */
+    public $uniqueFor = 86400;
+
+    public function uniqueId(): string
+    {
+        return self::uniqueIdFor($this->sourceType, $this->sourceId);
+    }
+
+    public static function uniqueIdFor(string $sourceType, int $sourceId): string
+    {
+        return 'relay-ingest:' . $sourceType . ':' . $sourceId;
+    }
 
     /** @var array<int,int> Workers that served this attempt, for zero-byte evidence. */
     protected array $triedWorkers = [];
@@ -921,6 +945,18 @@ class IngestUrlJob implements ShouldQueue
         $fillPending();
 
         $multi = curl_multi_init();
+
+        // curl keeps finished connections alive for reuse. Its default cache
+        // holds four per easy handle, so a file with a handful of slots can
+        // leave several times the budget open at the origin even though only
+        // the slots are downloading. Pinning the cache to the slot count makes
+        // the real socket count match what the panel asks for.
+        $syncConnectionCache = function () use ($multi, &$slots) {
+            curl_multi_setopt($multi, CURLMOPT_MAXCONNECTS, max(1, (int) $slots));
+        };
+
+        $syncConnectionCache();
+
         $handles = [];   // chunk index => curl handle
         $routes = [];    // chunk index => route used
         $written = [];   // chunk index => bytes written
@@ -1355,6 +1391,7 @@ class IngestUrlJob implements ShouldQueue
                     // immediately so its capacity helps the current file, not
                     // just the next one.
                     $poolVersion = $refreshPool();
+                    $syncConnectionCache();
                     $workerIndices = $pool->keys()->all();
                     $workerCount = $pool->count();
                     $currentWorker = $workerCount > 0 ? $currentWorker % $workerCount : 0;
@@ -1380,6 +1417,7 @@ class IngestUrlJob implements ShouldQueue
                                 $forceProbeChunks = $speedReprobeChunks;
                                 $lastReprobeAt = $sampleNow;
                                 $poolVersion = $refreshPool();
+                                $syncConnectionCache();
                                 $workerIndices = $pool->keys()->all();
                                 $workerCount = $pool->count();
                                 $currentWorker = $workerCount > 0 ? $currentWorker % $workerCount : 0;

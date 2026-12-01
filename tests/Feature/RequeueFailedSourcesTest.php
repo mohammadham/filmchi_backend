@@ -6,6 +6,7 @@ use App\Http\Middleware\CheckLogin;
 use App\Jobs\IngestUrlJob;
 use App\Jobs\RequeueFailedSources;
 use App\Services\Relay\SourceRequeuer;
+use Illuminate\Bus\UniqueLock;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Tests\Feature\Concerns\CreatesRelaySourceTables;
@@ -57,7 +58,7 @@ class RequeueFailedSourcesTest extends TestCase
         return DB::table('content_sources')->where('id', $id)->value('ingest_status');
     }
 
-    public function test_it_walks_the_whole_list_and_skips_a_retry_that_is_still_scheduled(): void
+    public function test_it_queues_failed_rows_and_leaves_every_retry_to_its_own_job(): void
     {
         $failed = $this->row();
         $due = $this->row(['ingest_status' => 'retrying', 'ingest_next_retry_at' => now()->subMinute()]);
@@ -66,12 +67,27 @@ class RequeueFailedSourcesTest extends TestCase
 
         (new RequeueFailedSources())->handle(app(SourceRequeuer::class));
 
-        Queue::assertPushed(IngestUrlJob::class, 2);
+        Queue::assertPushed(IngestUrlJob::class, 1);
 
         $this->assertSame('queued', $this->status($failed));
-        $this->assertSame('queued', $this->status($due), 'a retry that already came due is queued again');
+        $this->assertSame('retrying', $this->status($due), 'a due retry already owns a queued job and is not queued twice');
         $this->assertSame('retrying', $this->status($waiting), 'a scheduled retry is left to its own job');
         $this->assertSame('failed', $this->status($notHttp), 'a row that is no longer an HTTP link is never queued');
+    }
+
+    public function test_a_row_that_already_owns_a_queued_job_is_not_dispatched_again(): void
+    {
+        $queued = $this->row();
+
+        // A copy of this source is already waiting in the queue, so its unique
+        // lock is held; the walk must leave the row and the queue untouched.
+        $waiting = new IngestUrlJob('content', $queued, 'https://example.com/film.mkv', 'Film.mkv');
+        (new UniqueLock(app(\Illuminate\Contracts\Cache\Repository::class)))->acquire($waiting);
+
+        (new RequeueFailedSources())->handle(app(SourceRequeuer::class));
+
+        Queue::assertNotPushed(IngestUrlJob::class);
+        $this->assertSame('failed', $this->status($queued), 'the row keeps its own state instead of a phantom queued one');
     }
 
     public function test_the_panel_button_starts_the_walk_instead_of_holding_the_request(): void
