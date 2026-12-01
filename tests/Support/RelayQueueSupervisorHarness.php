@@ -49,6 +49,11 @@ class RelayQueueSupervisorHarness extends RelayQueueSupervisor
         $this->heartbeat();
     }
 
+    public function reapDead(): void
+    {
+        $this->reapDeadReservations();
+    }
+
     protected function spawnWorker(string $role): bool
     {
         $this->children[] = [

@@ -6,6 +6,7 @@ use App\Jobs\ImportBotFileJob;
 use App\Services\Bot\BotImportQueue;
 use App\Services\Relay\DiskBudget;
 use App\Services\Relay\IngestPartSweeper;
+use App\Services\Relay\QueueReservationReaper;
 use App\Services\Relay\RelaySettings;
 use App\Services\LogOnce;
 use App\Services\Relay\WorkerRegistry;
@@ -65,6 +66,9 @@ class RelayQueueSupervisor extends Command
     public function handle(WorkerRegistry $workers): int
     {
         $this->installSignalHandlers();
+
+        // Before the first child exists: every reservation belongs to a dead worker.
+        $this->reapDeadReservations();
 
         $this->info('relay queue supervisor started (' . implode(', ', array_map(
             fn (string $role): string => $role . '=' . $this->desiredRoleConcurrency($role),
@@ -173,6 +177,41 @@ class RelayQueueSupervisor extends Command
             Cache::put(self::STATUS_KEY, $status, now()->addMinutes(10));
         } catch (Throwable $e) {
             // The panel will show "no heartbeat" rather than failing a job.
+        }
+    }
+
+    /**
+     * Drop the reservations a killed worker left in the queue.
+     *
+     * A deploy recreates this container while downloads are running: their
+     * payloads stay reserved and their rows stay `downloading` forever, since
+     * nothing returns a reserved payload to the queue. This runs before the
+     * first worker is spawned, so it cannot take a live job away; the rows go
+     * back through the normal requeue path with fresh retry counters.
+     */
+    protected function reapDeadReservations(): void
+    {
+        try {
+            $result = app(QueueReservationReaper::class)->reap();
+        } catch (Throwable $e) {
+            $this->warnOnceAnHour('reservation-reap-failed', 'dead queue reservation sweep failed', ['message' => $e->getMessage()]);
+
+            return;
+        }
+
+        if ($result === null) {
+            $this->warnOnceAnHour('reservation-reap-unreadable', 'the queue could not be inspected for dead reservations');
+
+            return;
+        }
+
+        if ($result['reserved'] > 0 && $this->output !== null) {
+            $this->info(sprintf(
+                'cleared %d dead queue reservation(s): %d row(s) reset, %d requeued',
+                $result['reserved'],
+                $result['reset'],
+                $result['requeued']
+            ));
         }
     }
 
