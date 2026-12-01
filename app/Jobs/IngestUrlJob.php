@@ -946,13 +946,17 @@ class IngestUrlJob implements ShouldQueue, ShouldBeUniqueUntilProcessing
 
         $multi = curl_multi_init();
 
-        // curl keeps finished connections alive for reuse. Its default cache
+        // curl keeps finished connections alive for reuse: its default cache
         // holds four per easy handle, so a file with a handful of slots can
-        // leave several times the budget open at the origin even though only
-        // the slots are downloading. Pinning the cache to the slot count makes
-        // the real socket count match what the panel asks for.
+        // leave several times the budget open at the origin. Capping the cache
+        // alone is not enough either, because cached sockets sit next to the
+        // active ones; the multi handle's total is capped to the slots as well,
+        // so the sockets the origin sees never exceed the panel's budget.
         $syncConnectionCache = function () use ($multi, &$slots) {
-            curl_multi_setopt($multi, CURLMOPT_MAXCONNECTS, max(1, (int) $slots));
+            $slots = max(1, (int) $slots);
+
+            curl_multi_setopt($multi, CURLMOPT_MAXCONNECTS, $slots);
+            curl_multi_setopt($multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, $slots);
         };
 
         $syncConnectionCache();
