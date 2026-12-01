@@ -7,6 +7,7 @@ use App\EpisodeSource;
 use App\IngestAttempt;
 use App\Jobs\IngestRelayUrlJob;
 use App\Jobs\ProbeSourceLinkJob;
+use App\Jobs\RequeueFailedSources;
 use App\MediaGallery;
 use App\RelayEvent;
 use App\RelayFile;
@@ -38,16 +39,6 @@ class MediaRelayController extends Controller
 
     /** Rows of the failed-source table shown on one page. */
     protected const FAILED_SOURCES_PER_PAGE = 25;
-
-    /** Rows one "requeue all" pass touches at a time. */
-    protected const BULK_REQUEUE_BATCH = 200;
-
-    /**
-     * Seconds one "requeue all" request may spend before it asks to be run
-     * again. A list of thousands of rows cannot be queued inside one HTTP
-     * request without outliving the panel's own execution limit.
-     */
-    protected const BULK_REQUEUE_SECONDS = 25;
 
     /** @var RelayManager */
     protected $relay;
@@ -119,92 +110,18 @@ class MediaRelayController extends Controller
     }
 
     /**
-     * Put every row the failed-source list can requeue back on the queue.
+     * Queue every row the failed-source list accepts, on every page.
      *
-     * The table is paged, so "all" cannot mean the visible checkboxes: the rows
-     * are selected here with the filters the table uses. A row whose retry is
-     * still scheduled is left alone, because a second job on it would write the
-     * same .part file from two workers, and SourceRequeuer still refuses
-     * quarantined, blocked and non-HTTP rows one by one.
-     *
-     * Queued rows leave the filter, so each pass walks the list without an
-     * offset that shifting rows would break; a pass that queues nothing means
-     * the rest is refused and the loop ends instead of spinning.
+     * The list can hold thousands of rows, so this only starts the walk
+     * (RequeueFailedSources) instead of holding the request open; a row whose
+     * retry is still scheduled is left alone, because a second job on it would
+     * write the same .part file from two workers.
      */
     public function requeueAllSources()
     {
-        $deadline = microtime(true) + self::BULK_REQUEUE_SECONDS;
-        $done = 0;
-        $skipped = [];
-        $timedOut = false;
+        RequeueFailedSources::dispatch();
 
-        while (true) {
-            $index = $this->failedSourceIndex(true);
-
-            if ($index === null) {
-                break;
-            }
-
-            $batch = DB::query()
-                ->fromSub($index, 'failed_sources')
-                ->orderBy('updated_at')
-                ->orderBy('id')
-                ->limit(self::BULK_REQUEUE_BATCH)
-                ->get();
-
-            if ($batch->isEmpty()) {
-                break;
-            }
-
-            $queued = 0;
-
-            foreach ($batch as $row) {
-                $sourceType = (string) $row->source_type;
-                $pair = $sourceType . ':' . $row->id;
-
-                $result = app(SourceRequeuer::class)->requeue($sourceType, (int) $row->id, true);
-
-                if ($result['ok']) {
-                    $done++;
-                    $queued++;
-                } else {
-                    $skipped[$pair] = $result['message'];
-                }
-            }
-
-            if ($queued === 0) {
-                break;
-            }
-
-            if (microtime(true) >= $deadline) {
-                $timedOut = true;
-                break;
-            }
-        }
-
-        if ($done === 0) {
-            return back()->with(
-                'error',
-                'هیچ منبعی دوباره صف نشد. ' . implode(' | ', array_slice(array_values($skipped), 0, 5))
-            );
-        }
-
-        $message = $done . ' منبع دوباره به صف دانلود/آپلود اضافه شد.';
-
-        if ($skipped !== []) {
-            $message .= ' ' . count($skipped) . ' مورد رد شد: '
-                . implode(' | ', array_slice(array_values($skipped), 0, 5));
-        }
-
-        $left = $this->requeueableCount();
-
-        if ($left > 0) {
-            $message .= ' ' . $left . ' مورد در لیست ماند'
-                . ($timedOut ? ' (سقف زمان رسید)' : ' (رد شد)')
-                . '؛ دوباره بزنید تا بقیه هم صف شوند.';
-        }
-
-        return back()->with('success', $message);
+        return back()->with('success', 'صف‌کردن همهٔ موارد قابل برگشت شروع شد؛ چند لحظه بعد لیست را تازه کنید.');
     }
 
     /**
@@ -289,7 +206,6 @@ class MediaRelayController extends Controller
 
         return view('mediaRelay', [
             'failedSources' => $failedSources,
-            'failedSourcesCount' => $failedSources->total(),
             'requeueableCount' => $this->requeueableCount(),
             'botSubmissions' => $this->botSubmissions(),
             'attemptHistory' => $attemptHistory,

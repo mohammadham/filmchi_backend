@@ -130,7 +130,7 @@
             <div class="card mb-4">
                 <div class="card-header d-flex align-items-center justify-content-between">
                     <h5 class="mb-0 fw-semibold">دانلود/آپلود ناموفق و در انتظار تلاش</h5>
-                    <span class="badge bg-danger">{{ $failedSourcesCount }}</span>
+                    <span class="badge bg-danger">{{ $failedSources->total() }}</span>
                 </div>
                 <div class="card-body">
                     @if(session('success'))
@@ -154,19 +154,15 @@
                         <span class="text-muted small">{{ __('relayRequeueSelectedHint') }}</span>
                     </form>
 
-                    {{-- Paged list: this button cannot use the checkboxes above, so
-                         it queues every row the whole list accepts, on every page. --}}
-                    <form method="POST" action="{{ route('requeueAllRelaySources') }}" class="mb-3"
-                          onsubmit="return confirm('همهٔ موارد قابل برگشت به صف در همهٔ صفحه‌ها دوباره صف شوند؟');">
+                    <form method="POST" action="{{ route('requeueAllRelaySources') }}" class="d-flex flex-wrap align-items-center gap-2 mb-3"
+                          onsubmit="return confirm('همهٔ موارد قابل برگشت در همهٔ صفحه‌ها دوباره صف شوند؟');">
                         @csrf
                         <button type="submit" class="btn btn-sm btn-danger text-light"
                                 @if($requeueableCount === 0) disabled @endif>
-                            برگرداندن همهٔ قابل صف‌شدن‌ها به صف
+                            برگرداندن همهٔ قابل صف‌شدن‌ها
                             <span class="badge bg-light text-dark">{{ $requeueableCount }}</span>
                         </button>
-                        <span class="text-muted small">
-                            شامل همهٔ صفحه‌ها؛ موارد قرنطینه‌شده، بلاک‌شده و در انتظار تلاش زمان‌بندی‌شده صف نمی‌شوند.
-                        </span>
+                        <span class="text-muted small">همهٔ صفحه‌ها؛ صف‌کردن در پس‌زمینه انجام می‌شود.</span>
                     </form>
 
                     @if($failedSources->count())
@@ -262,12 +258,8 @@
                                 </tbody>
                             </table>
                         </div>
-                        @if($failedSources->lastPage() > 1)
-                            <div class="d-flex flex-wrap align-items-center justify-content-between mt-3">
-                                <span class="text-muted small">
-                                    صفحهٔ {{ $failedSources->currentPage() }} از {{ $failedSources->lastPage() }}
-                                    — {{ $failedSourcesCount }} مورد
-                                </span>
+                        @if($failedSources->hasPages())
+                            <div class="d-flex justify-content-end mt-3">
                                 {{ $failedSources->withQueryString()->onEachSide(1)->links('pagination::bootstrap-5') }}
                             </div>
                         @endif
