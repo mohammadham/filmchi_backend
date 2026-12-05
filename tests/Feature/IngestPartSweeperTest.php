@@ -21,7 +21,7 @@ class IngestPartSweeperTest extends TestCase
     use CreatesRelaySourceTables;
 
     /** High ids so the cases cannot collide with rows already in the DB. */
-    protected array $ids = [990001, 990002, 990003, 990004, 990005, 990006, 990007, 990008, 990009, 990010];
+    protected array $ids = [990001, 990002, 990003, 990004, 990005, 990006, 990007, 990008, 990009, 990010, 990011, 990012];
 
     protected string $dir;
 
@@ -150,6 +150,29 @@ class IngestPartSweeperTest extends TestCase
     {
         $this->sourceRow(990009, 'retrying', 300);
         $part = $this->part(990009, 4096, 60);
+
+        $result = $this->sweep(12);
+
+        $this->assertSame(0, $result['deleted']);
+        $this->assertSame(1, $result['kept']);
+        $this->assertFileExists($part);
+    }
+
+    public function test_a_stale_queued_part_is_removed(): void
+    {
+        $this->sourceRow(990011, 'queued');
+        $part = $this->part(990011, 4096, 24 * 3600);
+
+        $result = $this->sweep(12);
+
+        $this->assertSame(1, $result['deleted']);
+        $this->assertFileDoesNotExist($part);
+    }
+
+    public function test_a_fresh_queued_part_is_kept(): void
+    {
+        $this->sourceRow(990012, 'queued');
+        $part = $this->part(990012, 4096, 60);
 
         $result = $this->sweep(12);
 

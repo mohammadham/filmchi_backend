@@ -107,6 +107,8 @@ jobs:
               exit 1
             fi
             docker compose build
+            docker builder prune -af >/dev/null 2>&1 || true
+            docker image prune -f >/dev/null 2>&1 || true
             docker compose up -d
             sleep 3
             docker exec flixy sh -c "chown -R application:application /app/storage /app/bootstrap/cache; ln -sf /app/storage/app/public /app/public/storage; mkdir -p /app/storage/framework/cache /app/storage/framework/sessions /app/storage/framework/views /app/storage/logs"

@@ -8,7 +8,7 @@ ts(){ date '+%F %T'; }
 {
 echo "$(ts) ==== weekly deep clean start ===="
 
-docker builder prune -af --filter "until=168h" 2>/dev/null | tail -1 | awk '{print "builder prune: "$0}'
+docker builder prune -af --filter "until=1h" 2>/dev/null | tail -1 | awk '{print "builder prune: "$0}'
 docker image prune -f 2>/dev/null | tail -1 | awk '{print "image prune: "$0}'
 
 # journald cap again (weekly baseline)

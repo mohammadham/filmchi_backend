@@ -53,7 +53,7 @@ find /opt/flixy/storage/app/tmp-uploads -type f -name '*.part' -mtime +2 -delete
 docker exec flixy php /app/artisan relay:ingest-sweep 2>/dev/null | sed "s/^/ingest-sweep: /"
 
 # 8) docker dangling artifacts (safe: never touches in-use or idle-stopped images)
-docker builder prune -f 2>/dev/null | tail -1 | awk '{print "builder prune: "$0}'
+docker builder prune -af --filter "until=1h" 2>/dev/null | tail -1 | awk '{print "builder prune: "$0}'
 docker image prune -f 2>/dev/null | tail -1 | awk '{print "image prune: "$0}'
 
 # 9) relay health snapshot

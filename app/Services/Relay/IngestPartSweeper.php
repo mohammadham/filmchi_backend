@@ -16,17 +16,18 @@ use Throwable;
  * forever: a few hundred retrying sources are gigabytes of dead weight and
  * eventually the disk that also holds MySQL and Redis.
  *
- * A part is deleted only when nothing can still write to it: its source is not
- * queued, downloading or uploading, and the file itself has not been touched
+ * A part is deleted only when nothing is actively writing to it: its source
+ * is not downloading or uploading, and the file itself has not been touched
  * for the stale window. A completed source is not active: its bytes are on
  * Telegram Drive and the upload job unlinks the part immediately, so one that
  * survives is a crash artifact.
  *
- * A scheduled retry is deliberately not a reason to keep the file. A retry
- * that is really due writes within seconds and refreshes the file's mtime; a
- * retry that keeps sliding forward without writing is exactly the admission
- * loop that lets dead parts live forever. Being blocked on disk space is not
- * progress either: the source can download again once there is room.
+ * Neither a scheduled retry nor a queued status pins an untouched file past
+ * the stale window. A fresh queued or retrying part is kept while its mtime is
+ * recent, whereas one untouched for hours sits behind a deep queue or a lost
+ * payload and would otherwise hold disk space indefinitely. Being blocked on
+ * disk space is not progress either: the source can download again once there
+ * is room.
  *
  * The panel's resumable upload has the same failure mode in a different folder:
  * storage/app/tmp-uploads is bind-mounted, no source row owns those parts, and
@@ -35,8 +36,8 @@ use Throwable;
  */
 class IngestPartSweeper
 {
-    /** Statuses that mean a job may still read or write this file. */
-    public const ACTIVE_STATUSES = ['queued', 'downloading', 'uploading'];
+    /** Statuses that mean a job may currently be reading or writing this file. */
+    public const ACTIVE_STATUSES = ['downloading', 'uploading'];
 
     protected string $dir;
 

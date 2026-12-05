@@ -79,7 +79,7 @@ return [
         // Hard ceiling on the bytes held by .part files that are downloading
         // or waiting to upload. The floor bounds what is left, this bounds the
         // backlog itself. 0 = no ceiling.
-        'max_inflight_mb' => (int) env('RELAY_INGEST_MAX_INFLIGHT_MB', 4096),
+        'max_inflight_mb' => (int) env('RELAY_INGEST_MAX_INFLIGHT_MB', 2048),
         // Secondary cap: never spend more than this share of the free space.
         // It used to be the whole budget, which both double-counted the parts
         // already on disk and let the allowance shrink as the disk filled. 0
@@ -89,7 +89,7 @@ return [
         // resume it. When that retry never comes back the file is dead weight,
         // so a sweeper removes it once neither the source nor the file has
         // moved for this many hours.
-        'stale_part_hours' => (int) env('RELAY_INGEST_STALE_PART_HOURS', 12),
+        'stale_part_hours' => (int) env('RELAY_INGEST_STALE_PART_HOURS', 4),
         // The panel's resumable upload writes its parts outside the ingest dir,
         // so they are swept on their own clock: a browser that never finishes
         // leaves a multi-gigabyte file nothing else will ever touch. No source
