@@ -41,9 +41,9 @@ googleCredentials.json
 .cloud-attachments/
 adb_out.txt
 1p_*.py
-maintenance.sh
-relay-watch.sh
-weekly-clean.sh
+/maintenance.sh
+/relay-watch.sh
+/weekly-clean.sh
 vid_*
 ninedrive-compose.yml
 tdrive-compose.yml

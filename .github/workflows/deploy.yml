@@ -90,6 +90,8 @@ jobs:
               --exclude "database_flixy.sql" \
               /tmp/flixy-stage/ /opt/flixy/
 
+            chmod +x /opt/flixy/scripts/*.sh /opt/flixy/backup.sh 2>/dev/null || true
+
             rm -rf /tmp/flixy-stage /tmp/flixy-src.tgz
             cd /opt/flixy
             cp flixy.Dockerfile Dockerfile
